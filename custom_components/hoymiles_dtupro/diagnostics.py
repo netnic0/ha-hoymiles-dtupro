@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.diagnostics import async_redact_data
 
-from .api import PlantData
+from .api import PlantData, SmartMeterReading
 from .const import DOMAIN
 
 if TYPE_CHECKING:
@@ -28,6 +28,20 @@ if TYPE_CHECKING:
 
 
 REDACT_KEYS: set[str] = {"host", "serial_number", "dtu_serial"}
+
+
+def _meter_to_dict(meter: SmartMeterReading) -> dict[str, Any]:
+    """Serialise the Meter 1 block using the same conventions as the inverter rows."""
+    return {
+        "total_active_power_w": meter.total_active_power_w,
+        "phase_active_power_w": list(meter.phase_active_power_w),
+        "total_power_factor": meter.total_power_factor,
+        "energy_import_wh": meter.energy_import_wh,
+        "energy_export_wh": meter.energy_export_wh,
+        "phase_voltage_v": list(meter.phase_voltage_v),
+        "phase_current_a": list(meter.phase_current_a),
+        "phase_power_factor": list(meter.phase_power_factor),
+    }
 
 
 def _plant_to_dict(plant: PlantData) -> dict[str, Any]:
@@ -40,6 +54,7 @@ def _plant_to_dict(plant: PlantData) -> dict[str, Any]:
         "today_production": plant.today_production,
         "total_production": plant.total_production,
         "alarm_flag": plant.alarm_flag,
+        "smart_meter": _meter_to_dict(plant.smart_meter) if plant.smart_meter else None,
         "inverters": [
             {
                 "serial_number": inv.serial_number,

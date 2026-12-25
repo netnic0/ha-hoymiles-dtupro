@@ -12,6 +12,7 @@ Two layers of fixtures live here:
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -20,7 +21,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components.hoymiles_dtupro.api.const import INVERTER_REGISTER_COUNT
-from custom_components.hoymiles_dtupro.api.models import InverterReading, PlantData
+from custom_components.hoymiles_dtupro.api.models import (
+    InverterReading,
+    PlantData,
+    SmartMeterReading,
+)
 
 if TYPE_CHECKING:
     from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -170,6 +175,30 @@ def mock_plant_data_one_offline(
         fetched_at=datetime(2026, 6, 4, 12, 1, 0, tzinfo=UTC),
         inverters=tuple(readings),
     )
+
+
+@pytest.fixture
+def mock_smart_meter_reading() -> SmartMeterReading:
+    """A SmartMeterReading whose values round-trip exactly through the raw registers."""
+    return SmartMeterReading(
+        total_active_power_w=1230.0,
+        phase_active_power_w=(400.0, 420.0, 410.0),
+        total_power_factor=0.987,
+        energy_import_wh=543_210,
+        energy_export_wh=12_340,
+        phase_voltage_v=(230.1, 229.8, 231.2),
+        phase_current_a=(5.4, 5.5, 5.3),
+        phase_power_factor=(0.99, 0.98, 0.995),
+    )
+
+
+@pytest.fixture
+def mock_plant_data_with_meter(
+    mock_plant_data: PlantData,
+    mock_smart_meter_reading: SmartMeterReading,
+) -> PlantData:
+    """Plant snapshot identical to `mock_plant_data` but with Meter 1 present."""
+    return dataclasses.replace(mock_plant_data, smart_meter=mock_smart_meter_reading)
 
 
 @pytest.fixture

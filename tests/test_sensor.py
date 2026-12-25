@@ -12,12 +12,14 @@ from homeassistant.helpers.entity import EntityCategory
 
 from custom_components.hoymiles_dtupro.sensor import (
     INVERTER_SENSORS,
+    METER_SENSORS,
     PLANT_ENVIRONMENTAL_SENSORS,
     PLANT_SENSORS,
     PORT_SENSORS,
     HoymilesInverterPortSensor,
     HoymilesInverterSensor,
     HoymilesPlantSensor,
+    HoymilesSmartMeterEntity,
 )
 
 if TYPE_CHECKING:
@@ -61,6 +63,77 @@ async def test_setup_creates_correct_sensor_count(
         + _N_INVERTERS * _N_PORTS * len(PORT_SENSORS)
     )
     assert len(sensor_entity_ids) == expected_count
+
+
+@pytest.mark.asyncio
+async def test_setup_creates_meter_entities_only_when_meter_present(
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    mock_config_entry: MockConfigEntry,
+    mock_plant_data_with_meter: PlantData,
+) -> None:
+    """With a meter in the first poll, len(METER_SENSORS) extra entities appear.
+
+    The meter-absent case is covered by test_setup_creates_correct_sensor_count,
+    whose expected count deliberately excludes METER_SENSORS.
+    """
+    mock_config_entry.add_to_hass(hass)
+
+    fake_client = AsyncMock()
+    fake_client.async_get_plant_data = AsyncMock(return_value=mock_plant_data_with_meter)
+
+    with patch(_CLIENT_PATH, return_value=fake_client):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    sensor_entity_ids = [
+        s.entity_id for s in hass.states.async_all() if s.entity_id.startswith("sensor.")
+    ]
+    expected_count = (
+        len(PLANT_SENSORS)
+        + len(PLANT_ENVIRONMENTAL_SENSORS)
+        + len(METER_SENSORS)
+        + _N_INVERTERS * len(INVERTER_SENSORS)
+        + _N_INVERTERS * _N_PORTS * len(PORT_SENSORS)
+    )
+    assert len(sensor_entity_ids) == expected_count
+
+    # Meter unique ids are `{dtu_serial}_meter_{key}` — namespaced, no collisions.
+    from homeassistant.helpers import entity_registry as er
+
+    entries = er.async_entries_for_config_entry(er.async_get(hass), mock_config_entry.entry_id)
+    unique_ids = [e.unique_id for e in entries]
+    assert len(unique_ids) == len(set(unique_ids))
+    meter_ids = [u for u in unique_ids if "_meter_" in u]
+    assert len(meter_ids) == len(METER_SENSORS)
+
+
+def test_meter_sensor_native_values_and_unique_ids(
+    mock_plant_data_with_meter: PlantData,
+) -> None:
+    """Every METER_SENSORS descriptor maps to the right SmartMeterReading field."""
+    coord = AsyncMock()
+    coord.data = mock_plant_data_with_meter
+    meter = mock_plant_data_with_meter.smart_meter
+    assert meter is not None
+
+    expected_by_key = {
+        "total_active_power": meter.total_active_power_w,
+        "total_power_factor": meter.total_power_factor,
+        "energy_import": meter.energy_import_wh,
+        "energy_export": meter.energy_export_wh,
+    }
+    for index, phase in enumerate(("a", "b", "c")):
+        expected_by_key[f"phase_{phase}_active_power"] = meter.phase_active_power_w[index]
+        expected_by_key[f"phase_{phase}_voltage"] = meter.phase_voltage_v[index]
+        expected_by_key[f"phase_{phase}_current"] = meter.phase_current_a[index]
+        expected_by_key[f"phase_{phase}_power_factor"] = meter.phase_power_factor[index]
+
+    assert {d.key for d in METER_SENSORS} == set(expected_by_key)
+    for description in METER_SENSORS:
+        entity = HoymilesSmartMeterEntity(coord, description)
+        assert entity.unique_id == f"AABBCCDDEEFF_meter_{description.key}"
+        assert entity.native_value == pytest.approx(expected_by_key[description.key])
 
 
 def test_plant_sensor_native_value_pulls_from_coordinator(

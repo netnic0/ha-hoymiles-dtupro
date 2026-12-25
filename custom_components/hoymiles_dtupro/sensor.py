@@ -37,7 +37,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 
-from .api import PlantData
+from .api import PlantData, SmartMeterReading
 from .const import (
     CONF_CO2_FACTOR_KG_PER_KWH,
     CONF_TREE_KG_CO2_PER_YEAR,
@@ -221,6 +221,132 @@ PORT_SENSORS: tuple[SensorEntityDescription, ...] = (
         suggested_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
     ),
 )
+
+
+# ─── Smart meter sensors (Meter 1, attached to the DTU device) ───────────────
+# Keys are resolved by `HoymilesSmartMeterEntity.native_value`: `total_*` and
+# `energy_*` scalars, per-phase keys of the shape `phase_<a|b|c>_<field>`.
+_METER_PHASE_INDEX: dict[str, int] = {"a": 0, "b": 1, "c": 2}
+_METER_PHASES: tuple[str, ...] = ("a", "b", "c")
+
+
+def _meter_phase_descriptions(field: str) -> tuple[SensorEntityDescription, ...]:
+    """Build the A/B/C trio of descriptions for a per-phase meter field."""
+    # Power factor is dimensionless: no standard HA device class, so it stays a
+    # plain measurement with a fixed display precision (design D4).
+    device_class, unit, precision = {
+        "voltage": (SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT, None),
+        "current": (SensorDeviceClass.CURRENT, UnitOfElectricCurrent.AMPERE, None),
+        "active_power": (SensorDeviceClass.POWER, UnitOfPower.WATT, None),
+        "power_factor": (None, None, 3),
+    }[field]
+    return tuple(
+        SensorEntityDescription(
+            key=f"phase_{phase}_{field}",
+            translation_key=f"phase_{phase}_{field}",
+            device_class=device_class,
+            state_class=SensorStateClass.MEASUREMENT,
+            native_unit_of_measurement=unit,
+            suggested_display_precision=precision,
+        )
+        for phase in _METER_PHASES
+    )
+
+
+def _meter_energy_description(key: str) -> SensorEntityDescription:
+    return SensorEntityDescription(
+        key=key,
+        translation_key=key,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
+        suggested_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+    )
+
+
+def _build_meter_sensors() -> tuple[SensorEntityDescription, ...]:
+    return (
+        SensorEntityDescription(
+            key="total_active_power",
+            translation_key="total_active_power",
+            device_class=SensorDeviceClass.POWER,
+            state_class=SensorStateClass.MEASUREMENT,
+            native_unit_of_measurement=UnitOfPower.WATT,
+        ),
+        *_meter_phase_descriptions("active_power"),
+        SensorEntityDescription(
+            key="total_power_factor",
+            translation_key="total_power_factor",
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=3,
+        ),
+        _meter_energy_description("energy_import"),
+        _meter_energy_description("energy_export"),
+        *_meter_phase_descriptions("voltage"),
+        *_meter_phase_descriptions("current"),
+        *_meter_phase_descriptions("power_factor"),
+    )
+
+
+METER_SENSORS: tuple[SensorEntityDescription, ...] = _build_meter_sensors()
+
+
+class HoymilesSmartMeterEntity(HoymilesPlantEntity, SensorEntity):
+    """A Meter 1 sensor bound to the DTU device (design D4).
+
+    Unique ids are `{dtu_serial}_meter_{key}` — deliberately namespaced so they
+    cannot collide with the plant entities (`{dtu_serial}_{key}`) or with the
+    per-inverter / per-port ones.
+    """
+
+    coordinator: HoymilesRealDataCoordinator
+    entity_description: SensorEntityDescription
+
+    def __init__(
+        self, coordinator: HoymilesRealDataCoordinator, description: SensorEntityDescription
+    ) -> None:
+        super().__init__(
+            coordinator, translation_key=description.translation_key or description.key
+        )
+        self.entity_description = description
+        self._attr_unique_id = f"{self._dtu_serial}_meter_{description.key}"
+
+    def _meter(self) -> SmartMeterReading | None:
+        """None-safe access to the meter payload (absent when no meter is fitted)."""
+        data = self.coordinator.data
+        if data is None:
+            return None
+        return getattr(data, "smart_meter", None)
+
+    @property
+    def native_value(self) -> float | int | str | None:
+        """Read this descriptor's value out of `PlantData.smart_meter`, if any."""
+        meter = self._meter()
+        if meter is None:
+            return None
+        key = self.entity_description.key
+
+        if key == "total_active_power":
+            return meter.total_active_power_w
+        if key == "total_power_factor":
+            return meter.total_power_factor
+        if key == "energy_import":
+            return meter.energy_import_wh
+        if key == "energy_export":
+            return meter.energy_export_wh
+        if key.startswith("phase_"):
+            _, phase, field = key.split("_", 2)
+            index = _METER_PHASE_INDEX[phase]
+            if field == "active_power":
+                return meter.phase_active_power_w[index]
+            if field == "voltage":
+                return meter.phase_voltage_v[index]
+            if field == "current":
+                return meter.phase_current_a[index]
+            if field == "power_factor":
+                return meter.phase_power_factor[index]
+            return None  # pragma: no cover — unknown per-phase field
+        return None  # pragma: no cover — descriptor not registered for this class
 
 
 class HoymilesPlantSensor(HoymilesPlantEntity, SensorEntity):
@@ -454,5 +580,11 @@ async def async_setup_entry(
             HoymilesInverterPortSensor(real_coord, serial, inv.port_number, desc)
             for desc in PORT_SENSORS
         )
+
+    # Meter entities exist only when the first poll already carried a meter
+    # (design D4: the platform wires entities once at setup, so a meter plugged
+    # in after start-up appears after a reload — documented in the README).
+    if plant.smart_meter is not None:
+        entities.extend(HoymilesSmartMeterEntity(real_coord, desc) for desc in METER_SENSORS)
 
     async_add_entities(entities)

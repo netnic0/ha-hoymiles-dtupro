@@ -19,8 +19,10 @@ from custom_components.hoymiles_dtupro.api.exceptions import (
 from tests.conftest import make_error_response, make_modbus_response
 from tests.fixtures.inverter_samples import (
     SEVEN_HMS_INVERTERS,
+    build_meter_payload,
     build_null_inverter_payload,
     dtu_serial_payload,
+    meter_count_payload,
 )
 
 
@@ -106,13 +108,16 @@ async def test_inverter_count_is_cached_for_subsequent_calls(fake_pymodbus_clien
 
 
 async def test_get_plant_data_returns_aggregated_snapshot(fake_pymodbus_client) -> None:
-    """One call to async_get_plant_data should fetch DTU serial then inverters."""
+    """One call to async_get_plant_data should fetch meter count, serial then inverters."""
     sequence = [
         make_modbus_response(dtu_serial_payload()),
         *(make_modbus_response(p) for p in SEVEN_HMS_INVERTERS),
         make_modbus_response(build_null_inverter_payload()),
     ]
     fake_pymodbus_client.read_holding_registers.side_effect = sequence
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
 
     with _patch_pymodbus(fake_pymodbus_client):
         client = HoymilesAsyncClient(host="192.0.2.10")
@@ -122,6 +127,7 @@ async def test_get_plant_data_returns_aggregated_snapshot(fake_pymodbus_client) 
     assert plant.inverter_count == 7
     assert plant.pv_power > 0  # all 7 inverters are online in our fixtures
     assert plant.alarm_flag is False
+    assert plant.smart_meter is None  # meter count 0 → no meter payload
 
 
 async def test_close_does_not_raise_even_if_underlying_close_fails(
@@ -172,6 +178,11 @@ async def test_async_get_plant_data_retries_on_connection_error(
 ) -> None:
     """A transient ConnectionError on the first attempt is retried successfully."""
     success = _plant_data_success_sequence()
+    # Meter reads go through read_input_registers (FC 0x04), so the holding
+    # register sequences below stay unchanged.
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
     fake_pymodbus_client.read_holding_registers.side_effect = [
         ConnectionError("reset"),
         *success,
@@ -187,7 +198,7 @@ async def test_async_get_plant_data_retries_on_connection_error(
 
     assert plant.dtu_serial == "AABBCCDDEEFF"
     assert plant.inverter_count == 7
-    # 1 failed read + 9 successful reads on the retry attempt = 10 total.
+    # 1 failed read on attempt 1 + 9 successful reads on attempt 2.
     assert fake_pymodbus_client.read_holding_registers.await_count == 1 + len(success)
     # Two attempts → two TCP connections opened.
     assert fake_pymodbus_client.connect.await_count == 2
@@ -196,6 +207,9 @@ async def test_async_get_plant_data_retries_on_connection_error(
 async def test_async_get_plant_data_retries_on_timeout(fake_pymodbus_client) -> None:
     """A TimeoutError on the first attempt is retried successfully."""
     success = _plant_data_success_sequence()
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
     fake_pymodbus_client.read_holding_registers.side_effect = [
         TimeoutError("slow DTU"),
         *success,
@@ -220,6 +234,12 @@ async def test_async_get_plant_data_does_not_retry_protocol_error(
 ) -> None:
     """Deterministic Modbus error responses must NOT be retried."""
     fake_pymodbus_client.read_holding_registers.return_value = make_error_response()
+    # Explicitly configure the input-register channel: an unconfigured child of
+    # an AsyncMock is itself an AsyncMock, whose `.isError()` call would return
+    # an unawaited coroutine (RuntimeWarning / unraisable exception).
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
 
     with _patch_pymodbus(fake_pymodbus_client):
         client = HoymilesAsyncClient(
@@ -231,7 +251,7 @@ async def test_async_get_plant_data_does_not_retry_protocol_error(
         with pytest.raises(HoymilesProtocolError, match="Modbus error"):
             await client.async_get_plant_data()
 
-    # No retry: a single read call, a single connect call.
+    # No retry: a single holding-register read, a single connect call.
     assert fake_pymodbus_client.read_holding_registers.await_count == 1
     assert fake_pymodbus_client.connect.await_count == 1
 
@@ -241,10 +261,11 @@ async def test_async_get_plant_data_gives_up_after_max_attempts(
 ) -> None:
     """After `retry_attempts` consecutive failures, the last error propagates."""
     fake_pymodbus_client.read_holding_registers.side_effect = [
-        ConnectionError("reset 1"),
-        ConnectionError("reset 2"),
-        ConnectionError("reset 3"),
+        ConnectionError(f"reset {i}") for i in range(1, 4)
     ]
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
 
     with _patch_pymodbus(fake_pymodbus_client):
         client = HoymilesAsyncClient(
@@ -267,9 +288,11 @@ async def test_async_get_plant_data_propagates_timeout_after_exhaustion(
 ) -> None:
     """Exhaustion of retries on a timeout chain raises HoymilesTimeoutError."""
     fake_pymodbus_client.read_holding_registers.side_effect = [
-        TimeoutError("t1"),
-        TimeoutError("t2"),
+        TimeoutError(f"t{i}") for i in range(1, 3)
     ]
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
 
     with _patch_pymodbus(fake_pymodbus_client):
         client = HoymilesAsyncClient(
@@ -296,6 +319,9 @@ async def test_async_get_plant_data_retries_on_open_failure(
     success = _plant_data_success_sequence()
     fake_pymodbus_client.connect.side_effect = [OSError("no route"), True]
     fake_pymodbus_client.read_holding_registers.side_effect = success
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
 
     with _patch_pymodbus(fake_pymodbus_client):
         client = HoymilesAsyncClient(
@@ -319,6 +345,9 @@ async def test_async_get_plant_data_preserves_exception_cause(
         ConnectionError("first"),
         ConnectionError("second"),
     ]
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
 
     with _patch_pymodbus(fake_pymodbus_client):
         client = HoymilesAsyncClient(
@@ -334,3 +363,143 @@ async def test_async_get_plant_data_preserves_exception_cause(
     # via `raise ... from err` in `_read_holding_registers`.
     assert exc_info.value.__cause__ is not None
     assert isinstance(exc_info.value.__cause__, ConnectionError)
+
+
+# ─── Smart meter wiring (change: add-smart-meter-support) ────────────────
+
+
+def _holding_plant_sequence() -> list:
+    """The pre-existing serial + inverter reads (FC 0x03 path, unchanged)."""
+    return [
+        make_modbus_response(dtu_serial_payload()),
+        *(make_modbus_response(p) for p in SEVEN_HMS_INVERTERS),
+        make_modbus_response(build_null_inverter_payload()),
+    ]
+
+
+async def test_plant_data_without_meter_reports_none(
+    fake_pymodbus_client,
+) -> None:
+    """Meter count 0 → `PlantData.smart_meter` stays None; plant reads still work."""
+    fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+    fake_pymodbus_client.read_input_registers.return_value = make_modbus_response(
+        meter_count_payload(0)
+    )
+
+    with _patch_pymodbus(fake_pymodbus_client):
+        client = HoymilesAsyncClient(host="192.0.2.10")
+        plant = await client.async_get_plant_data()
+
+    assert plant.smart_meter is None
+    assert plant.dtu_serial == "AABBCCDDEEFF"
+    assert plant.inverter_count == 7
+    # Only the meter-count read happened on the input-register channel.
+    assert fake_pymodbus_client.read_input_registers.await_count == 1
+
+
+async def test_plant_data_with_meter_decodes_smart_meter(
+    fake_pymodbus_client,
+) -> None:
+    """Meter count >= 1 → the 44-register Meter 1 block is read and decoded."""
+    fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+    fake_pymodbus_client.read_input_registers.side_effect = [
+        make_modbus_response(meter_count_payload(1)),
+        make_modbus_response(build_meter_payload()),
+    ]
+
+    with _patch_pymodbus(fake_pymodbus_client):
+        client = HoymilesAsyncClient(host="192.0.2.10")
+        plant = await client.async_get_plant_data()
+
+    assert plant.smart_meter is not None
+    assert plant.smart_meter.total_active_power_w == pytest.approx(1230.0)
+    assert plant.smart_meter.energy_import_wh == 543_210
+    # Meter channel: count + block. Holding channel: serial + 7 + null sentinel.
+    assert fake_pymodbus_client.read_input_registers.await_count == 2
+    assert fake_pymodbus_client.read_holding_registers.await_count == 9
+
+
+async def test_meter_count_is_read_only_once_per_client(
+    fake_pymodbus_client,
+) -> None:
+    """The meter count is physically constant: one count read per client instance,
+    no matter how many plant polls follow."""
+    fake_pymodbus_client.read_input_registers.side_effect = [
+        make_modbus_response(meter_count_payload(1)),
+        *(make_modbus_response(build_meter_payload()) for _ in range(3)),
+    ]
+
+    with _patch_pymodbus(fake_pymodbus_client):
+        client = HoymilesAsyncClient(host="192.0.2.10")
+        for _ in range(3):
+            fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+            await client.async_get_plant_data()
+
+    # First poll: count (1) + block (1). Later polls: block only (cached count).
+    assert fake_pymodbus_client.read_input_registers.await_count == 1 + 3
+
+
+async def test_meter_count_read_failure_is_retried_on_the_next_poll(
+    fake_pymodbus_client,
+) -> None:
+    """A failed meter-count read leaves the cache unset: the next poll reads it again."""
+    fake_pymodbus_client.read_input_registers.side_effect = [
+        ConnectionError("reset"),  # first poll: count read fails
+        make_modbus_response(meter_count_payload(0)),  # second poll: succeeds
+    ]
+
+    with _patch_pymodbus(fake_pymodbus_client):
+        client = HoymilesAsyncClient(host="192.0.2.10")
+        fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+        plant1 = await client.async_get_plant_data()
+        fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+        plant2 = await client.async_get_plant_data()
+
+    assert plant1.smart_meter is None
+    assert plant2.smart_meter is None
+    # Count read attempted on both polls (a failure is never cached);
+    # no block read at all since the successful count is 0.
+    assert fake_pymodbus_client.read_input_registers.await_count == 2
+
+
+async def test_meter_block_read_failure_does_not_fail_the_poll(
+    fake_pymodbus_client,
+) -> None:
+    """A deterministic Modbus error on the meter block leaves smart_meter=None.
+
+    Task 2.1 contract: the meter read failure must not take the whole plant
+    snapshot down — serial + inverter reads still succeed in the same poll.
+    """
+    fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+    fake_pymodbus_client.read_input_registers.side_effect = [
+        make_modbus_response(meter_count_payload(1)),
+        make_error_response(),
+    ]
+
+    with _patch_pymodbus(fake_pymodbus_client):
+        client = HoymilesAsyncClient(host="192.0.2.10")
+        plant = await client.async_get_plant_data()
+
+    assert plant.smart_meter is None
+    assert plant.dtu_serial == "AABBCCDDEEFF"
+    assert plant.inverter_count == 7
+    # No retry storm: the meter error is swallowed after the block read, the
+    # plant snapshot still completes.
+    assert fake_pymodbus_client.read_input_registers.await_count == 2
+
+
+async def test_meter_count_read_failure_does_not_fail_the_poll(
+    fake_pymodbus_client,
+) -> None:
+    """A connection error on the meter-count register is swallowed (task 2.2)."""
+    fake_pymodbus_client.read_holding_registers.side_effect = _holding_plant_sequence()
+    fake_pymodbus_client.read_input_registers.side_effect = ConnectionError("reset")
+
+    with _patch_pymodbus(fake_pymodbus_client):
+        client = HoymilesAsyncClient(host="192.0.2.10")
+        plant = await client.async_get_plant_data()
+
+    assert plant.smart_meter is None
+    assert plant.dtu_serial == "AABBCCDDEEFF"
+    assert plant.inverter_count == 7
+    assert fake_pymodbus_client.connect.await_count == 1
