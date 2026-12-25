@@ -11,11 +11,21 @@ without any pymodbus / network dependency.
 from __future__ import annotations
 
 import struct
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Sequence
 
 from .const import (
     DTU_SERIAL_BYTES,
     INVERTER_FMT,
     INVERTER_PAYLOAD_BYTES,
+    METER_BLOCK_PAYLOAD_BYTES,
+    METER_SCALE_CURRENT,
+    METER_SCALE_ENERGY,
+    METER_SCALE_POWER,
+    METER_SCALE_POWER_FACTOR,
+    METER_SCALE_VOLTAGE,
     SCALE_GRID_FREQUENCY,
     SCALE_GRID_VOLTAGE,
     SCALE_PV_CURRENT_HM,
@@ -26,7 +36,7 @@ from .const import (
     SERIES_PREFIX_MI,
 )
 from .exceptions import HoymilesDecodeError, HoymilesProtocolError
-from .models import InverterReading
+from .models import InverterReading, SmartMeterReading
 
 
 def decode_serial_number(raw: bytes) -> str:
@@ -111,6 +121,80 @@ def decode_inverter_payload(raw: bytes) -> InverterReading:
         alarm_count=int(alarm_count),
         link_status=bool(link_status_byte),
         data_type=int(data_type),
+    )
+
+
+# ─── Smart meter (Meter 1 block, registers 0x3163-0x318E) ──────────────────────
+# Offsets are relative to the block start (0x3163)
+_METER_TOTAL_POWER_OFFSET: Final[int] = 0  # 0x3163
+_METER_PHASE_POWER_OFFSETS: Final[tuple[int, int, int]] = (2, 4, 6)  # 0x3165/0x3167/0x3169
+_METER_TOTAL_PF_OFFSET: Final[int] = 8  # 0x316B
+_METER_ENERGY_IMPORT_OFFSET: Final[int] = 10  # 0x316D
+_METER_ENERGY_EXPORT_OFFSET: Final[int] = 18  # 0x3175
+_METER_PHASE_VOLTAGE_OFFSETS: Final[tuple[int, int, int]] = (26, 28, 30)  # 0x317D/0x317F/0x3181
+_METER_PHASE_CURRENT_OFFSETS: Final[tuple[int, int, int]] = (32, 34, 36)  # 0x3183/0x3185/0x3187
+_METER_PHASE_PF_OFFSETS: Final[tuple[int, int, int]] = (38, 40, 42)  # 0x3189/0x318B/0x318D
+
+
+def _registers(raw: bytes) -> tuple[int, ...]:
+    """Split a big-endian register payload into 16-bit unsigned registers."""
+    return tuple(int.from_bytes(raw[i : i + 2], "big") for i in range(0, len(raw), 2))
+
+
+def _triple(values: Sequence[float]) -> tuple[float, float, float]:
+    """Narrow a scaled per-phase measurement list to the (A, B, C) tuple type."""
+    return (values[0], values[1], values[2])
+
+
+def decode_smart_meter_payload(raw: bytes) -> SmartMeterReading:
+    """Decode the 44-register Meter 1 block (0x3163-0x318E) into a SmartMeterReading.
+
+    Every Int32 field spans two 16-bit registers, high word first (the DTU's
+    documented word order). The V1.3 table prints kW for the meter power rows
+    and kWh for the meter energy rows; the documented scale factors are applied
+    and the documented units are converted into the engineering units the models
+    use (W / Wh).
+
+    Raises:
+        HoymilesDecodeError: if the payload length is not exactly
+            METER_BLOCK_PAYLOAD_BYTES (88 bytes = 44 registers).
+    """
+    if len(raw) != METER_BLOCK_PAYLOAD_BYTES:
+        raise HoymilesDecodeError(
+            f"meter payload must be {METER_BLOCK_PAYLOAD_BYTES} bytes "
+            f"({METER_BLOCK_PAYLOAD_BYTES // 2} registers), got {len(raw)}"
+        )
+
+    regs = _registers(raw)
+
+    def u32(offset: int) -> int:
+        """Reassemble a UInt32 from two big-endian 16-bit registers."""
+        return (regs[offset] << 16) | regs[offset + 1]
+
+    def s32(offset: int) -> int:
+        """Reassemble a signed Int32 from two big-endian 16-bit registers."""
+        val = u32(offset)
+        if val & 0x80000000:  # Check, if signbit (bit 31) is set
+            val -= 0x100000000
+        return val
+
+    return SmartMeterReading(
+        total_active_power_w=s32(_METER_TOTAL_POWER_OFFSET) * METER_SCALE_POWER,
+        phase_active_power_w=_triple(
+            [s32(o) * METER_SCALE_POWER for o in _METER_PHASE_POWER_OFFSETS]
+        ),
+        total_power_factor=s32(_METER_TOTAL_PF_OFFSET) * METER_SCALE_POWER_FACTOR,
+        energy_import_wh=round(s32(_METER_ENERGY_IMPORT_OFFSET) * METER_SCALE_ENERGY),
+        energy_export_wh=round(s32(_METER_ENERGY_EXPORT_OFFSET) * METER_SCALE_ENERGY),
+        phase_voltage_v=_triple(
+            [s32(o) * METER_SCALE_VOLTAGE for o in _METER_PHASE_VOLTAGE_OFFSETS]
+        ),
+        phase_current_a=_triple(
+            [s32(o) * METER_SCALE_CURRENT for o in _METER_PHASE_CURRENT_OFFSETS]
+        ),
+        phase_power_factor=_triple(
+            [s32(o) * METER_SCALE_POWER_FACTOR for o in _METER_PHASE_PF_OFFSETS]
+        ),
     )
 
 

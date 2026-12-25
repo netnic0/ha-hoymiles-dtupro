@@ -33,6 +33,32 @@ DTU_SERIAL_REGISTER_COUNT: Final[int] = 3
 DTU_SERIAL_BYTES: Final[int] = 6
 """DTU serial number length in bytes (decoded as 12-char uppercase hex)."""
 
+# ─── Smart meter register map (DTU-Pro S V1.3 input map, FC 0x04) ────────────
+# Source: https://modbusconnect.com/configurations/hoymiles-dtu-pro-s (V1.3, 0x3000 block). The DTU reports the
+# number of connected meters at 0x3003 and lays out each meter's block every 0x80
+# registers starting at 0x3163 (= 12643). Only Meter 1 is in scope.
+MODBUS_REGISTER_METER_COUNT: Final[int] = 0x3003
+""""Meter number" register address (0x3003). 0 == no meter connected."""
+
+MODBUS_REGISTER_METER_BLOCK_START: Final[int] = 0x3163
+"""First register of the Meter 1 block (0x3163)."""
+
+METER_BLOCK_REGISTER_COUNT: Final[int] = 44
+"""Registers to read for Meter 1: 0x3163-0x318E inclusive (= 44 registers, 88 bytes).
+"""
+
+METER_BLOCK_PAYLOAD_BYTES: Final[int] = METER_BLOCK_REGISTER_COUNT * 2
+"""Raw payload size of the Meter 1 block, in bytes."""
+
+# Note: Documented scale factors (https://modbusconnect.com/configurations/hoymiles-dtu-pro-s)
+# seem to be wrong.
+METER_SCALE_POWER: Final[float] = 0.1  # unit: W
+METER_SCALE_ENERGY: Final[float] = 1.0  # unit: Wh
+METER_SCALE_POWER_FACTOR: Final[float] = 0.001  # dimensionless
+METER_SCALE_VOLTAGE: Final[float] = 0.001  # unit: V
+METER_SCALE_CURRENT: Final[float] = 0.001  # unit: A
+
+
 # ─── Sentinel values ──────────────────────────────────────────────────────────
 NULL_INVERTER_SERIAL: Final[str] = "000000000000"
 """Serial number returned by an unmapped inverter slot (loop terminator)."""

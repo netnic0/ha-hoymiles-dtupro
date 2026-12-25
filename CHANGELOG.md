@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Releases are automated by [release-please](https://github.com/googleapis/release-please)
 from [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [TBD - Unreleased]
+
+### Features
+
+* **sensor:** smart meter (Meter 1) support — per-phase active power, voltage,
+  current, power factor, total active power, total power factor and
+  import/export energy, exposed on the DTU device when a meter is detected
+
+
 ## [1.10.0](https://github.com/netnic0/ha-hoymiles-dtupro/compare/v1.9.4...v1.10.0) (2026-06-30)
 
 

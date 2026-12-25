@@ -25,7 +25,7 @@ from .exceptions import (
     HoymilesProtocolError,
     HoymilesTimeoutError,
 )
-from .models import InverterReading, InverterSeries, PlantData
+from .models import InverterReading, InverterSeries, PlantData, SmartMeterReading
 
 __all__ = [
     # Defaults / constants (curated)
@@ -47,4 +47,5 @@ __all__ = [
     "InverterReading",
     "InverterSeries",
     "PlantData",
+    "SmartMeterReading",
 ]

@@ -79,8 +79,8 @@
   "entity": {
     "sensor": {
       "pv_power": { "name": "Leistung" },
-      "today_production": { "name": "Energie heute" },
-      "total_production": { "name": "Gesamtenergie" },
+      "today_production": { "name": "Erzeugte Energie heute" },
+      "total_production": { "name": "Erzeugte Gesamtenergie" },
       "temperature": { "name": "Temperatur" },
       "grid_voltage": { "name": "Netzspannung" },
       "grid_frequency": { "name": "Netzfrequenz" },
@@ -91,7 +91,24 @@
       "co2_savings_today": { "name": "CO2-Einsparung heute" },
       "equivalent_trees_planted_today": { "name": "Entspricht jungen gepflanzten Bäumen heute" },
       "co2_savings_lifetime": { "name": "Gesamte CO2-Einsparung" },
-      "equivalent_trees_planted_lifetime": { "name": "Entspricht jungen gepflanzten Bäumen (gesamt)" }
+      "equivalent_trees_planted_lifetime": { "name": "Entspricht jungen gepflanzten Bäumen (gesamt)" },
+      "total_active_power": { "name": "Zähler Wirkleistung" },
+      "phase_a_active_power": { "name": "Zähler Phase A Wirkleistung" },
+      "phase_b_active_power": { "name": "Zähler Phase B Wirkleistung" },
+      "phase_c_active_power": { "name": "Zähler Phase C Wirkleistung" },
+      "total_power_factor": { "name": "Zähler Leistungsfaktor" },
+      "energy_import": { "name": "Zähler bezogene Energie" },
+      "energy_export": { "name": "Zähler eingespeiste Energie" },
+      "phase_a_voltage": { "name": "Zähler Phase A Spannung" },
+      "phase_b_voltage": { "name": "Zähler Phase B Spannung" },
+      "phase_c_voltage": { "name": "Zähler Phase C Spannung" },
+      "phase_a_current": { "name": "Zähler Phase A Strom" },
+      "phase_b_current": { "name": "Zähler Phase B Strom" },
+      "phase_c_current": { "name": "Zähler Phase C Strom" },
+      "phase_a_power_factor": { "name": "Zähler Phase A Leistungsfaktor" },
+      "phase_b_power_factor": { "name": "Zähler Phase B Leistungsfaktor" },
+      "phase_c_power_factor": { "name": "Zähler Phase C Leistungsfaktor" },
+      "phase_c_power_factor": { "name": "Zähler Phase C Leistungsfaktor" }
     },
     "binary_sensor": {
       "alarm": { "name": "Alarm" },

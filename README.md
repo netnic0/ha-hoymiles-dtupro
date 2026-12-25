@@ -186,6 +186,25 @@ The table below uses the **English** translation key names (locale `en`).
 > French translation keys (e.g. `puissance_instantanee`, `energie_du_jour`, `liaison`).
 > The translation key names are defined in `translations/en.json`.
 
+### Smart meter device (0–1, attached to the DTU device)
+
+If a Hoymiles smart meter is connected to the DTU, the integration exposes the
+first meter's values as sensors **on the existing DTU device**:
+
+| Entity | Domain | Description |
+|---|---|---|
+| `sensor.<dtu>_meter_total_active_power` | sensor | Total three-phase active power (W) |
+| `sensor.<dtu>_meter_phase_a_active_power` / `_b` / `_c` | sensor | Per-phase active power (W) |
+| `sensor.<dtu>_meter_total_power_factor` | sensor | Total power factor (dimensionless) |
+| `sensor.<dtu>_meter_energy_import` | sensor | Lifetime energy drawn from the grid (kWh, `total_increasing`) |
+| `sensor.<dtu>_meter_energy_export` | sensor | Lifetime energy fed to the grid (kWh, `total_increasing`) |
+| `sensor.<dtu>_meter_phase_a_voltage` / `_b` / `_c` | sensor | Per-phase voltage (V) |
+| `sensor.<dtu>_meter_phase_a_current` / `_b` / `_c` | sensor | Per-phase current (A) |
+| `sensor.<dtu>_meter_phase_a_power_factor` / `_b` / `_c` | sensor | Per-phase power factor |
+
+Only Meter 1 is exposed; additional meters (if the DTU reports more than one)
+are ignored.
+
 ---
 
 ## Energy dashboard — which entity to use

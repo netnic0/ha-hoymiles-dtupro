@@ -9,7 +9,15 @@ from __future__ import annotations
 import struct
 from typing import Final
 
-from custom_components.hoymiles_dtupro.api.const import INVERTER_FMT, NULL_INVERTER_SERIAL
+from custom_components.hoymiles_dtupro.api.const import (
+    INVERTER_FMT,
+    METER_SCALE_CURRENT,
+    METER_SCALE_ENERGY,
+    METER_SCALE_POWER,
+    METER_SCALE_POWER_FACTOR,
+    METER_SCALE_VOLTAGE,
+    NULL_INVERTER_SERIAL,
+)
 
 
 def build_inverter_payload(
@@ -84,3 +92,59 @@ SEVEN_HMS_INVERTERS: Final[tuple[bytes, ...]] = (
 def dtu_serial_payload() -> bytes:
     """Six-byte synthetic DTU serial number used in fixtures (AABBCCDDEEFF)."""
     return bytes.fromhex("AABBCCDDEEFF")
+
+
+# --- Smart meter fixtures (Meter 1 block, registers 0x3163-0x3195) -------------
+
+
+def meter_count_payload(count: int) -> bytes:
+    """Single-register (FC 0x03) payload for the meter-count register 0x3003."""
+    if not 0 <= count <= 0xFFFF:
+        raise ValueError("meter count must fit in one 16-bit register")
+    return struct.pack(">H", count)
+
+
+def _u32_regs(value: int) -> tuple[int, int]:
+    """Split a UInt32 into two big-endian 16-bit registers (high word first)."""
+    return ((value >> 16) & 0xFFFF, value & 0xFFFF)
+
+
+def build_meter_payload(
+    *,
+    total_active_power_w: float = 1230.0,
+    phase_active_power_w: tuple[float, float, float] = (400.0, 420.0, 410.0),
+    total_power_factor: float = 0.987,
+    energy_import_wh: int = 543_210,
+    energy_export_wh: int = 12_340,
+    phase_voltage_v: tuple[float, float, float] = (230.1, 229.8, 231.2),
+    phase_current_a: tuple[float, float, float] = (5.4, 5.5, 5.3),
+    phase_power_factor: tuple[float, float, float] = (0.99, 0.98, 0.995),
+) -> bytes:
+    """Pack a synthetic 44-register Meter 1 block (88 bytes).
+
+    Field arguments are in ENGINEERING units (W, Wh, V, A); the raw register
+    values are derived from the documented scale factors so the decoder round-trips
+    them back (to rounding precision).
+    """
+    regs: list[int] = [0] * 44
+
+    def put_u32(offset: int, value: int) -> None:
+        hi, lo = _u32_regs(value)
+        regs[offset] = hi
+        regs[offset + 1] = lo
+
+    # Raw register encodings derived from the documented scale factors in api.const.
+    put_u32(0, round(total_active_power_w / METER_SCALE_POWER))
+    for i, offset in enumerate((2, 4, 6)):
+        put_u32(offset, round(phase_active_power_w[i] / METER_SCALE_POWER))
+    put_u32(8, round(total_power_factor / METER_SCALE_POWER_FACTOR))
+    put_u32(10, round(energy_import_wh / METER_SCALE_ENERGY))
+    put_u32(18, round(energy_export_wh / METER_SCALE_ENERGY))
+    for i, offset in enumerate((26, 28, 30)):
+        put_u32(offset, round(phase_voltage_v[i] / METER_SCALE_VOLTAGE))
+    for i, offset in enumerate((32, 34, 36)):
+        put_u32(offset, round(phase_current_a[i] / METER_SCALE_CURRENT))
+    for i, offset in enumerate((38, 40, 42)):
+        put_u32(offset, round(phase_power_factor[i] / METER_SCALE_POWER_FACTOR))
+
+    return struct.pack(">" + "H" * 44, *regs)

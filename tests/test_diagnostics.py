@@ -107,6 +107,52 @@ async def test_diagnostics_handles_coordinator_with_no_data(
 
 
 @pytest.mark.asyncio
+async def test_diagnostics_includes_meter_block_when_present(
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    mock_config_entry: MockConfigEntry,
+    mock_plant_data_with_meter,
+) -> None:
+    """The meter block appears in the real_data snapshot when a meter is fitted."""
+    mock_config_entry.add_to_hass(hass)
+    fake_client = AsyncMock()
+    fake_client.async_get_plant_data = AsyncMock(return_value=mock_plant_data_with_meter)
+
+    with patch(_CLIENT_PATH, return_value=fake_client):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        payload = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+
+    meter = payload["real_data"]["smart_meter"]
+    assert meter is not None
+    assert meter["total_active_power_w"] == pytest.approx(1230.0)
+    assert meter["energy_import_wh"] == 543_210
+    assert meter["energy_export_wh"] == 12_340
+    assert meter["phase_voltage_v"] == pytest.approx([230.1, 229.8, 231.2])
+    assert meter["phase_current_a"] == pytest.approx([5.4, 5.5, 5.3])
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_omits_meter_block_when_absent(
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    mock_config_entry: MockConfigEntry,
+    mock_plant_data,
+) -> None:
+    """No meter in the snapshot → the meter section stays None (not a crash)."""
+    mock_config_entry.add_to_hass(hass)
+    fake_client = AsyncMock()
+    fake_client.async_get_plant_data = AsyncMock(return_value=mock_plant_data)
+
+    with patch(_CLIENT_PATH, return_value=fake_client):
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        payload = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+
+    assert payload["real_data"]["smart_meter"] is None
+
+
+@pytest.mark.asyncio
 async def test_diagnostics_includes_coordinator_state(
     hass: HomeAssistant,
     enable_custom_integrations,

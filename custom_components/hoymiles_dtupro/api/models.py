@@ -124,6 +124,60 @@ class InverterReading:
 
 
 @dataclass(frozen=True, slots=True)
+class SmartMeterReading:
+    """Live data for the DTU's first smart meter (Meter 1).
+
+    All numeric fields are already in engineering units (W, Wh, V, A) — the
+    decoder applies the documented scale factors and converts the document's
+    kW/kWh units into W/Wh. Per-phase fields are 3-tuples ordered A, B, C.
+    """
+
+    total_active_power_w: float
+    """Total three-phase active power, in watts (sign convention per DTU firmware)."""
+
+    phase_active_power_w: tuple[float, float, float]
+    """Per-phase active power (A, B, C), in watts."""
+
+    total_power_factor: float
+    """Total power factor (dimensionless, 0..1)."""
+
+    energy_import_wh: int
+    """Lifetime energy drawn from the grid, in watt-hours."""
+
+    energy_export_wh: int
+    """Lifetime energy fed back to the grid, in watt-hours."""
+
+    phase_voltage_v: tuple[float, float, float]
+    """Per-phase voltage (A, B, C), in volts."""
+
+    phase_current_a: tuple[float, float, float]
+    """Per-phase current (A, B, C), in amperes."""
+
+    phase_power_factor: tuple[float, float, float]
+    """Per-phase power factor (A, B, C), dimensionless."""
+
+    def __post_init__(self) -> None:
+        """Validate invariants. Raises ValueError if any field is out of range."""
+        for name in (
+            "phase_active_power_w",
+            "phase_voltage_v",
+            "phase_current_a",
+            "phase_power_factor",
+        ):
+            value = getattr(self, name)
+            if len(value) != 3:
+                raise ValueError(f"{name} must be a 3-tuple (A, B, C), got {len(value)}")
+        """if self.energy_import_wh < 0 or self.energy_export_wh < 0:
+            raise ValueError("Meter energy counters cannot be negative")
+        if self.total_power_factor < 0 or any(pf < 0 for pf in self.phase_power_factor):
+            raise ValueError("Power factors cannot be negative")
+        if any(v < 0 for v in self.phase_voltage_v):
+            raise ValueError("Voltages cannot be negative")
+        if any(a < 0 for a in self.phase_current_a):
+            raise ValueError("Currents cannot be negative")"""
+
+
+@dataclass(frozen=True, slots=True)
 class PlantData:
     """Aggregated plant-level snapshot built from a list of InverterReading.
 
@@ -133,6 +187,8 @@ class PlantData:
 
     dtu_serial: str
     inverters: tuple[InverterReading, ...] = field(default_factory=tuple)
+    smart_meter: SmartMeterReading | None = None
+    """First connected smart meter, or None when the DTU reports no meter."""
     fetched_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:

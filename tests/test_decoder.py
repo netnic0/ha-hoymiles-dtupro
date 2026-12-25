@@ -8,6 +8,7 @@ from custom_components.hoymiles_dtupro.api.decoder import (
     apply_data_size_fix,
     decode_inverter_payload,
     decode_serial_number,
+    decode_smart_meter_payload,
 )
 from custom_components.hoymiles_dtupro.api.exceptions import (
     HoymilesDecodeError,
@@ -17,6 +18,7 @@ from custom_components.hoymiles_dtupro.api.models import InverterSeries
 from tests.fixtures.inverter_samples import (
     SEVEN_HMS_INVERTERS,
     build_inverter_payload,
+    build_meter_payload,
     build_null_inverter_payload,
     dtu_serial_payload,
 )
@@ -132,3 +134,32 @@ class TestApplyDataSizeFix:
     def test_returns_bytes_not_bytearray(self) -> None:
         out = apply_data_size_fix(bytes([0xFF, 0x01]))
         assert isinstance(out, bytes)
+
+
+# ─── decode_smart_meter_payload ───────────────────────────────────────────────
+class TestDecodeSmartMeterPayload:
+    def test_decodes_all_fields_to_engineering_units(self) -> None:
+        reading = decode_smart_meter_payload(build_meter_payload())
+
+        assert reading.total_active_power_w == pytest.approx(1230.0)
+        assert reading.phase_active_power_w == pytest.approx((400.0, 420.0, 410.0))
+        assert reading.total_power_factor == pytest.approx(0.987)
+        assert reading.energy_import_wh == 543_210
+        assert reading.energy_export_wh == 12_340
+        assert reading.phase_voltage_v == pytest.approx((230.1, 229.8, 231.2))
+        assert reading.phase_current_a == pytest.approx((5.4, 5.5, 5.3))
+        assert reading.phase_power_factor == pytest.approx((0.99, 0.98, 0.995))
+
+    def test_wrong_length_raises(self) -> None:
+        with pytest.raises(HoymilesDecodeError, match="88 bytes"):
+            decode_smart_meter_payload(build_meter_payload()[:-2])
+        with pytest.raises(HoymilesDecodeError, match="88 bytes"):
+            decode_smart_meter_payload(build_meter_payload() + b"\x00\x00")
+
+    def test_u32_reassembly_is_high_word_first(self) -> None:
+        # Total power raw = 0x00010000 (hi=1, lo=0) -> 65536 * METER_SCALE_POWER.
+        # A little-endian or swapped-word decoder would give 0 or 6.5 W instead.
+        raw = bytearray(build_meter_payload(total_active_power_w=0.0))
+        raw[0:4] = b"\x00\x01\x00\x00"
+        reading = decode_smart_meter_payload(bytes(raw))
+        assert reading.total_active_power_w == pytest.approx(65536 * 0.1)

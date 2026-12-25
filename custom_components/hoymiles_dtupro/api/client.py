@@ -28,18 +28,26 @@ from .const import (
     INVERTER_REGISTER_COUNT,
     INVERTER_REGISTER_STRIDE,
     MAX_INVERTER_SCAN,
+    METER_BLOCK_REGISTER_COUNT,
     MODBUS_REGISTER_DTU_SERIAL,
     MODBUS_REGISTER_INVERTER_BASE,
+    MODBUS_REGISTER_METER_BLOCK_START,
+    MODBUS_REGISTER_METER_COUNT,
     NULL_INVERTER_SERIAL,
 )
-from .decoder import apply_data_size_fix, decode_inverter_payload, decode_serial_number
+from .decoder import (
+    apply_data_size_fix,
+    decode_inverter_payload,
+    decode_serial_number,
+    decode_smart_meter_payload,
+)
 from .exceptions import (
     HoymilesConnectionError,
     HoymilesError,
     HoymilesProtocolError,
     HoymilesTimeoutError,
 )
-from .models import InverterReading, PlantData
+from .models import InverterReading, PlantData, SmartMeterReading
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Awaitable, Callable
@@ -91,6 +99,7 @@ class HoymilesAsyncClient:
         self._backoff_initial_s = backoff_initial_s
         self._backoff_max_s = backoff_max_s
         self._cached_inverter_count: int | None = None
+        self._cached_meter_count: int | None = None
         self._lock = asyncio.Lock()
         """Guards concurrent fetches against the same DTU (see FC3)."""
 
@@ -140,9 +149,20 @@ class HoymilesAsyncClient:
             self._close(client)
 
     async def _fetch_plant_once(self) -> PlantData:
-        """One transactional attempt at reading serial + inverters."""
+        """One transactional attempt at reading meter + serial + inverters.
+
+        Retry semantics (task 2.2): unchanged for the pre-existing reads — a
+        connection/timeout error raised while reading the DTU serial or the
+        inverter slots propagates out of this method and is retried by
+        `_fetch_with_retry` exactly as before. Every meter read (meter count and
+        Meter 1 block) is the one exception: `_read_smart_meter` swallows its own
+        errors and returns None, so a meter read failure never triggers a retry
+        and never fails the poll (the inverter/plant data still update for that
+        cycle).
+        """
         client = await self._open()
         try:
+            smart_meter = await self._read_smart_meter(client)
             serial_raw = await self._read_holding_registers(
                 client,
                 address=MODBUS_REGISTER_DTU_SERIAL,
@@ -150,9 +170,52 @@ class HoymilesAsyncClient:
             )
             dtu_serial = decode_serial_number(serial_raw)
             inverters = await self._read_all_inverters(client)
-            return PlantData(dtu_serial=dtu_serial, inverters=tuple(inverters))
+            return PlantData(
+                dtu_serial=dtu_serial,
+                inverters=tuple(inverters),
+                smart_meter=smart_meter,
+            )
         finally:
             self._close(client)
+
+    async def _read_smart_meter(self, client: AsyncModbusTcpClient) -> SmartMeterReading | None:
+        """Read the meter-count register and, when >= 1, decode Meter 1's block.
+
+        Returns None when no meter is connected (count 0) and whenever the meter
+        registers cannot be read or decoded — a meter outage must not take the
+        rest of the plant snapshot down with it. Only Meter 1 is decoded even if
+        the DTU reports more meters (spec: single-meter scope).
+
+        Both reads go through `_read_input_registers` (FC 0x04): the DTU-Pro serves the whole
+        0x3000 map through its Modbus TCP front end.
+
+        The meter count is physically constant for a given DTU, so it is read at
+        most once per client instance (`_cached_meter_count`) and cached for all
+        later polls. A failed count read leaves the cache unset, so it is retried
+        on the next poll — the meter outage never fails the plant poll either way.
+        """
+        try:
+            if self._cached_meter_count is None:
+                raw_count = await self._read_input_registers(
+                    client,
+                    address=MODBUS_REGISTER_METER_COUNT,
+                    count=1,
+                )
+                self._cached_meter_count = int.from_bytes(raw_count[:2], "big")
+            meter_count = self._cached_meter_count
+            if meter_count < 1:
+                _LOGGER.debug("DTU reports %d meter(s); no smart meter entities", meter_count)
+                return None
+
+            block = await self._read_input_registers(
+                client,
+                address=MODBUS_REGISTER_METER_BLOCK_START,
+                count=METER_BLOCK_REGISTER_COUNT,
+            )
+            return decode_smart_meter_payload(block)
+        except (HoymilesError, ValueError) as err:
+            _LOGGER.warning("Smart meter read failed; continuing without meter data: %s", err)
+            return None
 
     # ─── Retry orchestrator ───────────────────────────────────────────────
     async def _fetch_with_retry[T](self, fetch_fn: Callable[[], Awaitable[T]]) -> T:
@@ -231,6 +294,34 @@ class HoymilesAsyncClient:
         """Read `count` 16-bit holding registers and return them as raw bytes."""
         try:
             response = await client.read_holding_registers(
+                address=address,
+                count=count,
+                device_id=self._unit_id,
+            )
+        except TimeoutError as err:
+            raise HoymilesTimeoutError(
+                f"timeout reading register 0x{address:04X} (count={count})"
+            ) from err
+        except (OSError, ConnectionError) as err:
+            raise HoymilesConnectionError(
+                f"connection lost reading register 0x{address:04X}"
+            ) from err
+
+        if response.isError():
+            raise HoymilesProtocolError(f"Modbus error response at 0x{address:04X}: {response}")
+
+        registers: list[int] = list(response.registers)
+        return _registers_to_bytes(registers)
+
+    async def _read_input_registers(
+        self,
+        client: AsyncModbusTcpClient,
+        address: int,
+        count: int,
+    ) -> bytes:
+        """Read `count` 16-bit input registers and return them as raw bytes."""
+        try:
+            response = await client.read_input_registers(
                 address=address,
                 count=count,
                 device_id=self._unit_id,
